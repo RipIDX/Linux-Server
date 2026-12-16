@@ -1,0 +1,27 @@
+[Unit]
+Description=Linux Server cluster console
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/linux-server/settings.json
+
+[Service]
+User=linux-server
+Group=linux-server
+StateDirectory=linux-server
+StateDirectoryMode=0750
+UMask=0077
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ExecStart=/usr/local/sbin/linux-server serve
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,33 @@
+#!/bin/sh
+cat <<'HELP'
+Linux Server setup
+
+Network and updates
+  ip -br address                         Show network addresses
+  ip route                               Show the default gateway
+  sudo apt update && sudo apt upgrade    Install Debian updates
+  sudo apt install openssh-server        Enable optional SSH access
+
+Cluster and phone access
+  sudo linux-server init --address 192.168.1.40
+    Create the coordinator. Supply its own stable LAN IPv4 address or DNS name.
+  sudo linux-server export-ca linux-server-ca.crt
+    Transfer this public certificate to your phone and trust it.
+    Open https://192.168.1.40:8443 on the phone, using your coordinator address.
+  sudo linux-server invite cluster.invite
+    Transfer this private invitation to each laptop you want in the cluster.
+  sudo linux-server join cluster.invite
+    Pair a worker. It finds the coordinator on the local network.
+    If discovery is unavailable, add --coordinator https://192.168.1.40:8443.
+    Add --slots NUM to init or join to allow more simultaneous jobs.
+  sudo linux-server password             Change the panel password
+  sudo linux-server renew-cert           Renew the coordinator certificate
+  systemctl status linux-server          Check the service
+  sudo journalctl -u linux-server -n 50  Read recent service logs
+
+Optional XFCE desktop
+  sudo apt update
+  sudo apt install --no-install-recommends xorg xfce4 dbus-x11 xinit
+  startx /usr/bin/startxfce4
+    Run startx as your normal user on the laptop console when you need XFCE.
+HELP

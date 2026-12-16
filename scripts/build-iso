@@ -1,0 +1,64 @@
+#!/bin/bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+release=12.15.0
+arch=${1:-amd64}
+case "$arch" in
+    amd64)
+        install_dir=/install.amd
+        checksum=cd4462c06aa8892e692c0c4b9c17802f38c8ab8690e85cbfb5ccaa5956e9af17
+        ;;
+    i386)
+        install_dir=/install.386
+        checksum=71506f6fa501d4ad50d0835666f5102e9c9b090123ca2668b995a911009c0a69
+        ;;
+    *)
+        printf 'Usage: %s [amd64|i386]\n' "$0" >&2
+        exit 2
+        ;;
+esac
+
+for dependency in curl xorriso sha256sum md5sum; do
+    command -v "$dependency" >/dev/null || { printf 'Missing dependency: %s\n' "$dependency" >&2; exit 1; }
+done
+
+mkdir -p dist
+base="dist/debian-$release-$arch-netinst.iso"
+output="dist/linux-server-$release-$arch.iso"
+work=$(mktemp -d "dist/build-$arch.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+if [ ! -f "$base" ]; then
+    curl --fail --location --retry 3 \
+        "https://cdimage.debian.org/cdimage/archive/$release/$arch/iso-cd/$(basename "$base")" \
+        --output "$work/debian.iso"
+    printf '%s  %s\n' "$checksum" "$work/debian.iso" | sha256sum --check -
+    mv -- "$work/debian.iso" "$base"
+fi
+printf '%s  %s\n' "$checksum" "$base" | sha256sum --check -
+
+overlay="$work/overlay"
+bundle="$overlay/linux-server"
+mkdir -p "$bundle/linux_server/web" "$bundle/packaging" "$overlay/isolinux" "$overlay/boot/grub"
+install -m 0644 linux_server/*.py "$bundle/linux_server/"
+install -m 0644 linux_server/web/* "$bundle/linux_server/web/"
+install -m 0644 packaging/* "$bundle/packaging/"
+install -m 0644 installer/preseed.cfg "$bundle/preseed.cfg"
+install -m 0644 LICENSE "$bundle/LICENSE"
+sed "s|@INSTALL@|$install_dir|g" installer/isolinux.cfg > "$overlay/isolinux/isolinux.cfg"
+sed "s|@INSTALL@|$install_dir|g" installer/grub.cfg > "$overlay/boot/grub/grub.cfg"
+
+xorriso -osirrox on -indev "$base" -extract /md5sum.txt "$work/upstream.md5"
+awk '$2 != "./isolinux/isolinux.cfg" && $2 != "./boot/grub/grub.cfg"' \
+    "$work/upstream.md5" > "$work/md5sum.txt"
+(cd "$overlay" && find . -type f -print0 | sort -z | xargs -0 md5sum) >> "$work/md5sum.txt"
+mv -- "$work/md5sum.txt" "$overlay/md5sum.txt"
+
+xorriso -indev "$base" -outdev "$work/result.iso" \
+    -volid "LINUX_SERVER_${arch^^}" \
+    -map "$overlay" / -boot_image any replay -commit -end
+
+mv -- "$work/result.iso" "$output"
+(cd dist && sha256sum "$(basename "$output")") > "$work/result.sha256"
+mv -- "$work/result.sha256" "$output.sha256"
+printf 'Built %s\n' "$output"
