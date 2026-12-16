@@ -10,11 +10,11 @@ const gib = (bytes) => new Intl.NumberFormat("en", { maximumFractionDigits: 1 })
 const percent = (part, whole) => whole ? Math.min(100, Math.round(100 * part / whole)) : 0;
 const clock = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const sections = {
-  overview: ["Overview", "Cluster overview", "Monitor your servers and manage the work they share."],
+  overview: ["Status", "Overview", ""],
   nodes: ["Nodes", "Cluster nodes", "Check availability and resource usage on each server."],
   jobs: ["Jobs", "Job queue", "Run tasks across your cluster and inspect their results."],
   system: ["System", "System information", "Inspect operating system, storage and uptime across the cluster."],
-  catalog: ["Library", "Server add-on library", "Discover self-hosted projects on GitHub and save the ones you want to use."],
+  catalog: ["Services", "Modules", ""],
   cloud: ["Cloud", "File cloud", "Upload and download files stored on your coordinator."],
 };
 let data;
@@ -22,12 +22,15 @@ let csrf;
 let refreshing = false;
 let jobFilter = "All";
 let viewedJob;
+const modules = [
+  { name: "Cluster monitor", description: "Connection status and resource usage for each node.", href: "#nodes" },
+  { name: "System reports", description: "Collect hardware, memory and disk information from online nodes.", job: "diagnostics" },
+  { name: "CPU benchmark", description: "Measure CPU throughput with tasks shared across the cluster.", job: "benchmark" },
+  { name: "File checksums", description: "Calculate SHA-256 digests for uploaded files.", job: "sha256" },
+  { name: "File cloud", description: "Store and retrieve files on the coordinator.", href: "#cloud" },
+  { name: "Phone setup", description: "Connect an Android phone or open the panel in a mobile browser.", href: "/mobile" },
+];
 const library = { tab: "discover", items: [], saved: [], generation: 0 };
-
-function metric(name, value, note, symbol, color) {
-  return '<article class="metric"><div class="metric-head"><span class="metric-icon ' + color + '">' + icon(symbol) +
-    '</span>' + name + '</div><strong class="metric-value">' + value + '</strong><p class="metric-note">' + note + '</p></article>';
-}
 
 function status(label) {
   return '<span class="status ' + label.toLowerCase() + '">' + label + '</span>';
@@ -75,7 +78,8 @@ function jobsView() {
 }
 
 function panel(title, subtitle, body, href, linkText) {
-  return '<section class="panel"><div class="panel-heading"><div><h2>' + title + '</h2><p>' + subtitle + '</p></div>' +
+  return '<section class="panel"><div class="panel-heading"><div><h2>' + title + '</h2>' +
+    (subtitle ? '<p>' + subtitle + '</p>' : '') + '</div>' +
     (href ? '<a class="quiet-link" href="#' + href + '">' + linkText + icon("arrow") + '</a>' : "") +
     '</div>' + body + '</section>';
 }
@@ -98,21 +102,24 @@ function overview() {
   const active = data.jobs.filter((job) => job.status === "Running").length;
   const queued = data.jobs.filter((job) => job.status === "Queued").length;
   const slots = online.reduce((sum, node) => sum + node.slots, 0);
-  const cards = '<div class="metrics">' +
-    metric("Online nodes", online.length + ' <small>/ ' + data.nodes.length + '</small>',
-      (data.nodes.length - online.length) + " offline", "nodes", "") +
-    metric("CPU capacity", cores + ' <small>cores</small>', cpu + "% average usage", "cpu", "aqua") +
-    metric("Cluster memory", gib(memory) + ' <small>GiB</small>', gib(usedMemory) + " GiB in use", "memory", "violet") +
-    metric("Active jobs", active, queued + " queued", "jobs", "slate") + '</div>';
+  const values = [
+    ["Coordinator", escapeHTML(data.nodes.find((node) => node.role === "coordinator")?.name || "—")],
+    ["Online nodes", online.length + " / " + data.nodes.length],
+    ["CPU cores", cores],
+    ["Job queue", active + " running, " + queued + " queued"],
+    ["Task slots", slots + " online"],
+  ];
+  const summary = '<dl class="status-values">' + values.map(([label, value]) =>
+    '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>').join("") + '</dl>';
   const resources = '<div class="resources">' +
     resource("CPU utilization", cpu + "%", cpu, "cpu") +
     resource("Memory", gib(usedMemory) + " / " + gib(memory) + " GiB", percent(usedMemory, memory), "memory") +
-    resource("Storage", gib(usedDisk) + " / " + gib(disk) + " GiB", percent(usedDisk, disk), "storage") + '</div>' +
-    '<div class="resource-divider">' + icon("activity") + ' ' + slots + ' concurrent task slots online</div>';
-  return cards + '<div class="overview-grid">' +
-    panel("Cluster nodes", "Coordinator and workers", tableNodes(data.nodes, false), "nodes", "All nodes") +
-    panel("Resource usage", "Combined resources of online nodes", resources) + '</div>' +
-    panel("Recent jobs", "Work queued or completed across the cluster", tableJobs(data.jobs.slice(0, 6)), "jobs", "Job queue");
+    resource("Storage", gib(usedDisk) + " / " + gib(disk) + " GiB", percent(usedDisk, disk), "storage") + '</div>';
+  return '<div class="overview-grid">' +
+    panel("System", "", summary) +
+    panel("Resources", "", resources) +
+    panel("Nodes", "", tableNodes(data.nodes, false), "nodes", "All nodes") +
+    panel("Recent jobs", "", tableJobs(data.jobs.slice(0, 6)), "jobs", "Job queue") + '</div>';
 }
 
 function system() {
@@ -148,6 +155,7 @@ function render(automatic = false) {
   get("crumb").textContent = crumb;
   get("heading").textContent = title;
   get("description").textContent = detail;
+  get("description").hidden = !detail;
   document.title = "Linux Server · " + crumb;
   for (const link of document.querySelectorAll("nav a")) {
     if (link.hash === "#" + page) link.setAttribute("aria-current", "page");
@@ -258,17 +266,24 @@ get("refresh-button").addEventListener("click", () => {
   else if (!get("cloud-view").hidden) loadCloud();
   else refresh();
 });
-get("new-job").addEventListener("click", () => {
+function showJobInputs() {
+  const job = get("job-kind").value;
+  get("benchmark-input").hidden = job !== "benchmark";
+  get("checksum-input").hidden = job !== "sha256";
+}
+
+function openJob(job) {
+  if (job) get("job-kind").value = job;
+  showJobInputs();
   get("job-error").textContent = data.mode === "demo" ? "Jobs can be queued on an installed coordinator." : "";
   get("submit-job").disabled = data.mode === "demo";
   get("job-dialog").showModal();
-});
+}
+
+get("new-job").addEventListener("click", () => openJob());
 get("cancel-job").addEventListener("click", () => get("job-dialog").close());
 get("close-result").addEventListener("click", () => get("result-dialog").close());
-get("job-kind").addEventListener("change", ({ target }) => {
-  get("benchmark-input").hidden = target.value !== "benchmark";
-  get("checksum-input").hidden = target.value !== "sha256";
-});
+get("job-kind").addEventListener("change", showJobInputs);
 get("job-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = get("submit-job");
@@ -360,28 +375,35 @@ function repoKey(repo) {
 }
 
 function renderLibrary() {
+  get("catalog-results").classList.toggle("builtin-results", library.tab === "builtin");
+  if (library.tab === "builtin") {
+    const rows = modules.map(({ name, description, href, job }) =>
+      '<tr><td><strong>' + name + '</strong></td><td>' + description + '</td><td>' +
+      (href ? '<a class="button secondary" href="' + href + '">Open</a>' :
+        '<button class="button secondary" type="button" data-module-job="' + job + '">Run</button>') + '</td></tr>');
+    get("catalog-results").innerHTML = panel("Installed with Linux Server", "",
+      wrapTable(["Module", "Function", "Actions"], rows, ""));
+    return;
+  }
   const items = library.tab === "saved" ? library.saved : library.items;
   const saved = new Set(library.saved.map(repoKey));
-  get("catalog-results").innerHTML = items.map((item) => {
+  const rows = items.map((item) => {
     const name = escapeHTML(item.full_name);
     const repoUrl = "https://github.com/" + item.full_name.split("/").map(encodeURIComponent).join("/");
     const bookmarked = saved.has(repoKey(item));
     const toggle = (bookmarked ? "Remove " : "Save ") + name;
     const facts = [item.stars ? item.stars.toLocaleString() + " stars" : "", item.language,
       item.license, item.updated].filter(Boolean);
-    const safeSetup = /^https:\/\//.test(item.setup || "");
-    return '<article class="panel repo-card"><div class="repo-heading"><div>' +
-      '<h2 class="repo-title"><a href="' + repoUrl + '" target="_blank" rel="noopener noreferrer">' +
-      escapeHTML(item.title || item.full_name) + '</a></h2>' +
-      (item.title ? '<p>' + name + '</p>' : "") + '</div>' +
-      '<button class="icon-button repo-save" type="button" data-repository="' + name + '" aria-pressed="' +
-      bookmarked + '" aria-label="' + toggle + '" title="' + toggle + '">' + icon("save-icon") +
-      '</button></div><p>' + escapeHTML(item.description || "No description provided on GitHub.") + '</p>' +
-      '<div class="repo-footer"><div class="repo-meta">' + facts.map((fact) => '<span>' + escapeHTML(fact) +
-        '</span>').join("") + '</div>' + (safeSetup ? '<a class="quiet-link" href="' + escapeHTML(item.setup) +
-        '" target="_blank" rel="noopener noreferrer">Install guide' + icon("arrow") + '</a>' : "") +
-      '</div></article>';
-  }).join("");
+    return '<tr><td><strong><a href="' + repoUrl + '" target="_blank" rel="noopener noreferrer">' + name +
+      '</a></strong><small>' + escapeHTML(item.description || "") + '</small></td><td>' +
+      '<span class="repo-meta">' + facts.map((fact) => '<span>' + escapeHTML(fact) + '</span>').join("") +
+      '</span></td><td><button class="button secondary repo-save" type="button" data-repository="' +
+      name + '" aria-pressed="' + bookmarked + '" aria-label="' + toggle + '">' +
+      (bookmarked ? "Saved" : "Save") + '</button></td></tr>';
+  });
+  const title = library.tab === "saved" ? "Saved repositories" : "GitHub repositories";
+  get("catalog-results").innerHTML = rows.length
+    ? panel(title, "", wrapTable(["Repository", "Details", "Actions"], rows, "")) : "";
 }
 
 function localLibrary() {
@@ -398,10 +420,17 @@ async function loadLibrary() {
   const status = get("catalog-status");
   const results = get("catalog-results");
   const discover = library.tab === "discover";
-  for (const tab of ["discover", "featured", "saved"]) {
+  for (const tab of ["discover", "builtin", "saved"]) {
     get("catalog-" + tab).setAttribute("aria-pressed", String(library.tab === tab));
   }
   get("catalog-form").hidden = !discover;
+  get("catalog-topics").hidden = true;
+  if (library.tab === "builtin") {
+    status.textContent = "";
+    results.setAttribute("aria-busy", "false");
+    renderLibrary();
+    return;
+  }
   status.textContent = discover ? "Searching GitHub…" : "Loading library…";
   results.setAttribute("aria-busy", "true");
   results.replaceChildren();
@@ -409,9 +438,9 @@ async function loadLibrary() {
     const saved = data.mode === "demo"
       ? Promise.resolve({ items: localLibrary() }) : request("/api/catalog/saved");
     const params = new URLSearchParams({
-      category: discover ? get("catalog-category").value : "featured",
-      q: discover ? get("catalog-query").value.trim() : "",
-      sort: discover ? get("catalog-sort").value : "relevance",
+      category: get("catalog-category").value,
+      q: get("catalog-query").value.trim(),
+      sort: get("catalog-sort").value,
     });
     const [bookmarks, response] = await Promise.all([saved,
       library.tab === "saved" ? Promise.resolve(null) : request("/api/catalog?" + params)]);
@@ -419,13 +448,16 @@ async function loadLibrary() {
     library.saved = bookmarks.items;
     library.items = response?.items || [];
     renderLibrary();
+    if (discover && response.topics?.length) {
+      const topics = get("catalog-topics");
+      topics.innerHTML = "GitHub topics " + response.topics.map((topic) => "<code>" + escapeHTML(topic) + "</code>").join("");
+      topics.hidden = false;
+    }
     if (library.tab === "saved") {
       const location = data.mode === "demo" ? "in this browser" : "on this server";
       status.textContent = library.saved.length
         ? library.saved.length + " saved projects " + location
         : "Save repositories to find them here later.";
-    } else if (library.tab === "featured") {
-      status.textContent = "8 projects from the videos · official installation guides";
     } else if (response.source === "unavailable") {
       status.textContent = response.message;
     } else if (response.count === 0) {
@@ -441,13 +473,15 @@ async function loadLibrary() {
   }
 }
 
-for (const tab of ["discover", "featured", "saved"]) {
+for (const tab of ["discover", "builtin", "saved"]) {
   get("catalog-" + tab).addEventListener("click", () => { library.tab = tab; loadLibrary(); });
 }
 get("catalog-form").addEventListener("submit", (event) => { event.preventDefault(); loadLibrary(); });
 get("catalog-category").addEventListener("change", loadLibrary);
 get("catalog-sort").addEventListener("change", loadLibrary);
 get("catalog-results").addEventListener("click", async ({ target }) => {
+  const moduleButton = target.closest("button[data-module-job]");
+  if (moduleButton) return openJob(moduleButton.dataset.moduleJob);
   const button = target.closest("button[data-repository]");
   if (!button) return;
   const name = button.dataset.repository;

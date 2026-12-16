@@ -19,7 +19,7 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, quote, unquote
 from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request
 
-from .catalog import Catalog, FULL_NAME, featured_repositories, repository
+from .catalog import Catalog, FULL_NAME, repository
 from .cluster import Queue, DISCOVERY_PORT, execute, find_announcement, sample, sign_announcement
 from .mobile import APK, bootstrap_port, mobile_handler, pairing_html
 from .storage import Storage
@@ -287,9 +287,6 @@ class Handler(BaseHTTPRequestHandler):
                 category = args.get("category", ["all"])[0]
                 text = args.get("q", [""])[0]
                 sort = args.get("sort", ["relevance"])[0]
-                if category == "featured":
-                    items = featured_repositories()
-                    return self.respond({"items": items, "source": "featured", "count": len(items)})
                 return self.respond(self.node.catalog.search(category, text, sort))
             except ValueError as error:
                 return self.error(400, str(error))
@@ -393,10 +390,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Invalid GitHub repository name.")
                 self.node.queue.remove_repository(name)
             else:
-                entry = repository(data)
-                featured = next((item for item in featured_repositories()
-                                 if item["full_name"].lower() == entry["full_name"].lower()), None)
-                self.node.queue.save_repository(featured or entry)
+                self.node.queue.save_repository(repository(data))
         except ValueError as error:
             return self.error(400, str(error))
         self.respond({"items": self.node.queue.saved_repositories()})

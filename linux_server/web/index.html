@@ -29,23 +29,29 @@
   <symbol id="save-icon" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol>
 </svg>
 <div class="shell">
-  <aside class="sidebar">
-    <a class="brand" href="#overview"><span class="mark"><svg><use href="#terminal"/></svg></span><span>Linux Server<small>CLUSTER CONSOLE</small></span></a>
-    <nav aria-label="Main navigation">
-      <a href="#overview"><svg><use href="#overview"/></svg>Overview</a>
-      <a href="#nodes"><svg><use href="#nodes"/></svg>Nodes</a>
-      <a href="#jobs"><svg><use href="#jobs"/></svg>Jobs</a>
-      <a href="#system"><svg><use href="#system"/></svg>System</a>
-      <a href="#catalog"><svg><use href="#library-icon"/></svg>Library</a>
-      <a href="#cloud"><svg><use href="#storage"/></svg>Cloud</a>
-    </nav>
-    <div class="sidebar-footer"><span class="foot-icon"><svg><use href="#system"/></svg></span><span>Debian 12<small>Bookworm · Console edition</small></span></div>
-  </aside>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#overview">Linux Server</a>
+      <nav aria-label="Main navigation">
+        <a href="#overview">Status</a>
+        <a href="#nodes">Nodes</a>
+        <a href="#system">System</a>
+        <a href="#jobs">Jobs</a>
+        <a href="#catalog">Services</a>
+        <a href="#cloud">Cloud</a>
+      </nav>
+      <div class="top-actions">
+        <span id="mode" class="mode" hidden></span>
+        <button id="logout" class="icon-button" type="button" title="Sign out" aria-label="Sign out" hidden>
+          <svg><use href="#logout-icon"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
   <main>
-    <header class="topbar">
-      <span class="crumb">Cluster <span>/</span> <strong id="crumb">Overview</strong></span>
-      <div class="top-actions"><span id="mode" class="mode" hidden></span><button id="logout" class="icon-button" type="button" title="Sign out" aria-label="Sign out" hidden><svg><use href="#logout-icon"/></svg></button></div>
-    </header>
+    <div class="topbar">
+      <span class="crumb">Linux Server <span>/</span> <strong id="crumb">Status</strong></span>
+    </div>
     <div class="content">
       <div id="notice" role="status" hidden></div>
       <section id="sign-in" class="panel login" hidden>
@@ -68,23 +74,25 @@
         <section id="catalog-view" hidden aria-labelledby="heading">
           <div class="panel library-controls">
             <div class="library-tabs" aria-label="Library view">
-              <button type="button" class="button secondary" id="catalog-discover" aria-pressed="true">Discover</button>
-              <button type="button" class="button secondary" id="catalog-featured" aria-pressed="false">From the videos</button>
+              <button type="button" class="button secondary" id="catalog-discover" aria-pressed="true">GitHub modules</button>
+              <button type="button" class="button secondary" id="catalog-builtin" aria-pressed="false">Built-in modules</button>
               <button type="button" class="button secondary" id="catalog-saved" aria-pressed="false">Saved</button>
             </div>
             <form id="catalog-form" class="catalog-form" role="search">
               <div class="catalog-search">
                 <label for="catalog-query">Search GitHub repositories</label>
-                <input id="catalog-query" type="search" placeholder="Project name or owner/repository" maxlength="100">
+                <input id="catalog-query" type="search" placeholder="Filter the selected GitHub topics" maxlength="100">
               </div>
               <div>
                 <label for="catalog-category">Category</label>
                 <select id="catalog-category">
-                  <option value="all">All projects</option>
+                  <option value="all">Self-hosted on Linux</option>
                   <option value="monitoring">Monitoring</option>
                   <option value="backups">Backups</option>
                   <option value="containers">Containers</option>
                   <option value="storage">File sharing</option>
+                  <option value="media">Media servers</option>
+                  <option value="documents">Document management</option>
                   <option value="addons">Linux Server add-ons</option>
                 </select>
               </div>
@@ -99,6 +107,7 @@
               <button class="button primary"><svg><use href="#search-icon"/></svg>Search</button>
             </form>
           </div>
+          <div id="catalog-topics" class="catalog-topics" hidden></div>
           <p id="catalog-status" role="status" class="catalog-status"></p>
           <div id="catalog-results" class="catalog-results" aria-busy="false"></div>
         </section>
@@ -114,7 +123,7 @@
           </div>
         </section>
         <div id="view"></div>
-        <footer><span>Linux Server</span><span id="last-updated"></span></footer>
+        <footer><span>Linux Server · Debian 12</span><span id="last-updated"></span></footer>
       </div>
     </div>
   </main>

@@ -18,6 +18,7 @@ from urllib.parse import quote
 from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler, ProxyHandler, Request
 
 from linux_server import cli
+from linux_server.catalog import Catalog
 from linux_server.cluster import Queue
 from linux_server.server import password_hash
 
@@ -42,6 +43,19 @@ def wait_for(callback, timeout=25):
 
 
 class ClusterTests(unittest.TestCase):
+    def test_catalog_search_keeps_prepared_topics(self):
+        catalog = Catalog()
+        with patch("linux_server.catalog.search_github", return_value=([], 0)) as search:
+            result = catalog.search("all", "", "relevance")
+            self.assertEqual(result["topics"], ("self-hosted", "linux"))
+            search.assert_called_once_with("topic:self-hosted topic:linux", "")
+            catalog.search("all", "", "relevance")
+            self.assertEqual(search.call_count, 1)
+            catalog.search("storage", "sync", "stars")
+            search.assert_called_with('topic:file-server "sync" in:name,description,topics', "stars")
+            catalog.search("storage", "org/project", "updated")
+            search.assert_called_with("topic:file-server repo:org/project", "updated")
+
     def test_cancel_only_queued_jobs(self):
         queue = Queue(":memory:")
         queue.enqueue("benchmark", [("first", None, b""), ("second", None, b"")])
@@ -151,13 +165,13 @@ class ClusterTests(unittest.TestCase):
             self.assertEqual(hashes, [hashlib.sha256(payload).hexdigest()])
             self.assertEqual({job["node"] for job in jobs if job["kind"] == "diagnostics"},
                              {"coordinator", "manual-worker", "broadcast-worker"})
-            featured = request("/api/catalog?category=featured")["items"]
-            self.assertEqual(len(featured), 8)
-            favorite = request("/api/catalog/saved", featured[0], token)["items"]
-            self.assertEqual(favorite[0]["setup"], featured[0]["setup"])
+            saved_project = {"full_name": "example/demo", "stars": 5, "description": "Demo",
+                             "updated": "2026-10-01", "license": "MIT", "language": "Python"}
+            favorite = request("/api/catalog/saved", saved_project, token)["items"]
+            self.assertEqual(favorite[0]["url"], "https://github.com/example/demo")
             self.assertEqual(request("/api/catalog/saved")["items"], favorite)
             self.assertEqual(request("/api/catalog/saved", {
-                "remove": True, "full_name": featured[0]["full_name"],
+                "remove": True, "full_name": saved_project["full_name"],
             }, token)["items"], [])
             file_request = Request(base + "/api/files", data=payload, headers={
                 "Content-Type": "application/octet-stream", "X-CSRF-Token": token,
