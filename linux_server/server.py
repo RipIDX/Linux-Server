@@ -39,7 +39,6 @@ class NoRedirect(HTTPRedirectHandler):
 class Node:
     def __init__(self, config, root, state):
         self.config = config
-        self.root = root
         self.role = config["role"]
         self.stop = threading.Event()
         self.login_slots = threading.BoundedSemaphore(2)

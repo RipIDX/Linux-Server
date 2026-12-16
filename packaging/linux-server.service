@@ -10,7 +10,6 @@ Group=linux-server
 StateDirectory=linux-server
 StateDirectoryMode=0750
 UMask=0077
-Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 ExecStart=/usr/local/sbin/linux-server serve
 Restart=on-failure
 RestartSec=3s

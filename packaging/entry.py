@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/python3 -IB
 import sys
 
 sys.path.insert(0, "/usr/lib/linux-server")

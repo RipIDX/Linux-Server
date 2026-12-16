@@ -1,7 +1,6 @@
 import argparse
 import getpass
 import grp
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -14,23 +13,13 @@ import tempfile
 import uuid
 from urllib.parse import urlsplit
 
+from .cluster import lan_address
 from .server import password_hash, serve
 
 CONFIG = Path("/etc/linux-server")
 STATE = Path("/var/lib/linux-server")
 SETTINGS = CONFIG / "settings.json"
 DEFAULT_PORT = 8443
-DNS = re.compile(r"(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*"
-                 r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
-
-
-def address(value):
-    try:
-        return "IP", str(ipaddress.IPv4Address(value))
-    except ValueError:
-        if DNS.fullmatch(value) and not value.replace(".", "").isdigit():
-            return "DNS", value.lower()
-        raise ValueError("Use an IPv4 address or a DNS name.")
 
 
 def port_number(text):
@@ -72,7 +61,7 @@ def openssl(*args):
 
 
 def issue_certificate(host, create_ca=False):
-    host_type, _ = address(host)
+    host_type, _ = lan_address(host)
     with tempfile.TemporaryDirectory(dir=CONFIG) as temp:
         root = Path(temp)
         ca_path, ca_key = CONFIG / "ca.pem", CONFIG / "ca.key"
@@ -128,7 +117,7 @@ def configure(args):
     config = {"role": "coordinator" if args.command == "init" else "worker",
               "id": uuid.uuid4().hex, "name": name, "slots": args.slots, "port": args.port}
     if config["role"] == "coordinator":
-        _, host = address(args.address)
+        _, host = lan_address(args.address)
         config.update(advertise=host, key=secrets.token_hex(32), **new_password())
         issue_certificate(host, create_ca=True)
         save_settings(config)
@@ -146,8 +135,10 @@ def configure(args):
             url = urlsplit(args.coordinator)
             if url.scheme != "https" or url.path not in ("", "/") or url.query or url.fragment or url.username is not None:
                 raise ValueError("Use the coordinator HTTPS URL without a path.")
-            _, host = address(url.hostname or "")
-            port = port_number(str(url.port or 443)) if url.port else 443
+            _, host = lan_address(url.hostname or "")
+            port = url.port if url.port is not None else 443
+            if port == 0:
+                raise ValueError("Use a coordinator HTTPS URL with a valid port.")
             config["coordinator"] = f"https://{host}:{port}"
         config["key"] = invite["key"]
         store_config("ca.pem", ca.encode())

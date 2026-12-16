@@ -1,8 +1,10 @@
 """Persistent queue and private, authenticated LAN discovery."""
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -14,7 +16,17 @@ DISCOVERY_PORT = 45833
 LEASE_SECONDS = 30
 ONLINE_SECONDS = 22
 MAX_ACTIVE = 128
-JOB_TYPES = {"benchmark", "sha256", "diagnostics"}
+DNS = re.compile(r"(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*"
+                 r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
+
+
+def lan_address(value):
+    try:
+        return "IP", str(ipaddress.IPv4Address(value))
+    except ValueError:
+        if DNS.fullmatch(value) and not value.replace(".", "").isdigit():
+            return "DNS", value.lower()
+        raise ValueError("Use an IPv4 address or a DNS name.")
 
 
 def sample(previous=None):
@@ -162,8 +174,10 @@ def find_announcement(key, sock, stop):
             if not hmac.compare_digest(expected, signature):
                 continue
             data = json.loads(body)
-            if abs(time.time() - data["time"]) <= 20:
-                yield data["address"], data["port"]
+            _, host = lan_address(data["address"])
+            port = data["port"]
+            if type(port) is int and 1024 <= port <= 65535 and abs(time.time() - data["time"]) <= 20:
+                yield host, port
         except (ValueError, KeyError, TypeError, OSError):
             continue
 
