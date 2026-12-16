@@ -20,6 +20,7 @@ Cluster and phone access
     Pair a worker. It finds the coordinator on the local network.
     If discovery is unavailable, add --coordinator https://192.168.1.40:8443.
     Add --slots NUM to init or join to allow more simultaneous jobs.
+  sudo linux-server qr                   Show the phone setup QR code now
   sudo linux-server password             Change the panel password
   sudo linux-server renew-cert           Renew the coordinator certificate
   systemctl status linux-server          Check the service

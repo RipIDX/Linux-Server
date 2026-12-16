@@ -8,7 +8,7 @@ fi
 cd "$(dirname "$0")/.."
 if [ "${1:-}" != "--packages-installed" ]; then
     apt-get update
-    apt-get install -y --no-install-recommends python3 openssl ca-certificates neofetch sudo
+    apt-get install -y --no-install-recommends python3 openssl ca-certificates neofetch sudo qrencode
 fi
 if ! getent passwd linux-server >/dev/null; then
     adduser --system --group --no-create-home --home /var/lib/linux-server linux-server
@@ -21,9 +21,11 @@ install -m 0644 linux_server/web/* /usr/lib/linux-server/linux_server/web/
 install -m 0755 packaging/entry.py /usr/local/sbin/linux-server
 install -m 0755 packaging/help /help
 install -m 0644 packaging/login.sh /etc/profile.d/linux-server.sh
-install -m 0644 packaging/linux-server.service /etc/systemd/system/linux-server.service
+install -m 0644 packaging/*.service packaging/*.timer /etc/systemd/system/
+systemctl enable linux-server-qr.timer
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
+    systemctl start linux-server-qr.timer
     if systemctl is-active --quiet linux-server.service; then
         systemctl restart linux-server.service
     fi

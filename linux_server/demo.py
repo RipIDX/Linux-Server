@@ -31,3 +31,8 @@ def snapshot():
          "node": None, "created": now - 410, "result": None},
     ]
     return {"time": now, "mode": "demo", "nodes": nodes, "jobs": jobs}
+
+
+def cloud_files():
+    from .storage import FILE_LIMIT, QUOTA
+    return {"files": [], "used": 0, "limit": QUOTA, "file_limit": FILE_LIMIT}

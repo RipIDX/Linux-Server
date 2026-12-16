@@ -15,9 +15,11 @@ from urllib.parse import urlsplit
 
 from .cluster import lan_address
 from .server import password_hash, serve
+from .mobile import active_text_console, qr_output
 
 CONFIG = Path("/etc/linux-server")
 STATE = Path("/var/lib/linux-server")
+RUNTIME = Path("/run/linux-server")
 SETTINGS = CONFIG / "settings.json"
 DEFAULT_PORT = 8443
 
@@ -172,6 +174,8 @@ def main():
     sub.add_parser("renew-cert", help="renew the coordinator certificate and restart the service")
     sub.add_parser("password", help="change the panel password and invalidate current sessions")
     sub.add_parser("serve", help="run the installed system service")
+    qr = sub.add_parser("qr", help="show the phone setup QR code")
+    qr.add_argument("--console", action="store_true", help="show only on the active text console")
     demo = sub.add_parser("demo", help="serve a read-only preview with example data")
     demo.add_argument("--port", type=int, default=3000)
     demo.add_argument("--bind", default="127.0.0.1")
@@ -180,12 +184,23 @@ def main():
         if args.command == "demo":
             return serve({"role": "demo", "port": args.port, "bind": args.bind}, CONFIG)
         if args.command == "serve":
-            return serve(read_settings(), CONFIG, STATE)
+            return serve(dict(read_settings(), runtime=RUNTIME), CONFIG, STATE)
         if os.geteuid() != 0:
             raise ValueError("Run this command as root or with sudo.")
         if args.command in ("init", "join"):
             return configure(args)
         config = read_settings()
+        if args.command == "qr":
+            if not args.console:
+                print(qr_output(config, CONFIG / "ca.pem", RUNTIME), end="")
+            elif console := active_text_console():
+                try:
+                    output = qr_output(config, CONFIG / "ca.pem", RUNTIME)
+                except ValueError:
+                    return 0  # A worker may still be waiting for its coordinator.
+                with console.open("w") as stream:
+                    stream.write(output)
+            return 0
         if args.command == "export-ca":
             return write_exclusive(args.file, (CONFIG / "ca.pem").read_text(), 0o644)
         if config["role"] != "coordinator":

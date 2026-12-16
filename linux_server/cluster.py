@@ -41,12 +41,16 @@ def sample(previous=None):
         memory = {line.split(":")[0]: int(line.split()[1]) * 1024 for line in source}
     with open("/proc/uptime") as source:
         uptime = int(float(source.read().split()[0]))
+    with open("/proc/loadavg") as source:
+        load = source.read().split()[:3]
     disk = shutil.disk_usage("/")
     return current, {
         "cpu": max(0, min(100, cpu)), "cores": os.cpu_count() or 1,
         "memory": memory["MemTotal"], "memory_used": memory["MemTotal"] - memory["MemAvailable"],
         "disk": disk.total, "disk_used": disk.used, "uptime": uptime,
         "kernel": os.uname().release, "architecture": os.uname().machine,
+        "load": " / ".join(load), "swap": memory["SwapTotal"],
+        "swap_used": memory["SwapTotal"] - memory["SwapFree"],
     }
 
 
@@ -66,6 +70,9 @@ class Queue:
                 payload BLOB, owner TEXT, token TEXT, deadline REAL, finished REAL, result TEXT
             );
             CREATE INDEX IF NOT EXISTS job_order ON jobs (created);
+            CREATE TABLE IF NOT EXISTS saved_repositories (
+                name TEXT PRIMARY KEY COLLATE NOCASE, metadata TEXT, saved REAL
+            );
         """)
 
     def _enqueue(self, kind, items):
@@ -82,13 +89,45 @@ class Queue:
         with self.lock, self.db:
             self._enqueue(kind, items)
 
-    def diagnostics(self):
+    def diagnostics(self, node_id=None):
         with self.lock, self.db:
-            nodes = self.db.execute("SELECT id, name FROM nodes WHERE last_seen > ?",
-                                    (time.time() - ONLINE_SECONDS,)).fetchall()
+            nodes = self.db.execute("""
+                SELECT id, name FROM nodes WHERE last_seen > ? AND (? IS NULL OR id = ?)
+            """, (time.time() - ONLINE_SECONDS, node_id, node_id)).fetchall()
             if not nodes:
-                raise ValueError("No online nodes are available.")
+                raise ValueError("This node is offline." if node_id else "No online nodes are available.")
             self._enqueue("diagnostics", [(f"System report · {n['name']}", n["id"], b"") for n in nodes])
+
+    def cancel_queued(self, job_id):
+        now = time.time()
+        with self.lock, self.db:
+            updated = self.db.execute("""
+                UPDATE jobs SET finished=?, result=?, payload=NULL, token=NULL, owner=NULL
+                WHERE id=? AND finished IS NULL AND (deadline IS NULL OR deadline < ?)
+            """, (now, json.dumps({"cancelled": True}), job_id, now)).rowcount
+            if updated:
+                self._prune_results()
+            return updated == 1
+
+    def saved_repositories(self):
+        with self.lock:
+            return [json.loads(row["metadata"]) for row in self.db.execute(
+                "SELECT metadata FROM saved_repositories ORDER BY saved DESC")]
+
+    def save_repository(self, entry):
+        with self.lock, self.db:
+            count = self.db.execute("SELECT count(*) FROM saved_repositories").fetchone()[0]
+            if count >= 100 and not self.db.execute(
+                    "SELECT 1 FROM saved_repositories WHERE name=?", (entry["full_name"],)).fetchone():
+                raise ValueError("The saved library holds up to 100 repositories.")
+            self.db.execute("""
+                INSERT INTO saved_repositories VALUES (?,?,?)
+                ON CONFLICT(name) DO UPDATE SET metadata=excluded.metadata
+            """, (entry["full_name"], json.dumps(entry), time.time()))
+
+    def remove_repository(self, name):
+        with self.lock, self.db:
+            self.db.execute("DELETE FROM saved_repositories WHERE name=?", (name,))
 
     def heartbeat(self, node, address):
         with self.lock, self.db:
@@ -128,12 +167,15 @@ class Queue:
                 UPDATE jobs SET finished=?, result=?, payload=NULL, token=NULL
                 WHERE id=? AND owner=? AND token=? AND finished IS NULL AND deadline>=?
             """, (now, json.dumps(result), job["id"], node_id, job["token"], now)).rowcount
-            self.db.execute("""
-                DELETE FROM jobs WHERE finished IS NOT NULL AND id NOT IN (
-                    SELECT id FROM jobs WHERE finished IS NOT NULL ORDER BY finished DESC LIMIT 100
-                )
-            """)
+            self._prune_results()
             return updated == 1
+
+    def _prune_results(self):
+        self.db.execute("""
+            DELETE FROM jobs WHERE finished IS NOT NULL AND id NOT IN (
+                SELECT id FROM jobs WHERE finished IS NOT NULL ORDER BY finished DESC LIMIT 100
+            )
+        """)
 
     def snapshot(self):
         now = time.time()
@@ -150,7 +192,10 @@ class Queue:
                 job = dict(row)
                 job["result"] = json.loads(job["result"]) if job["result"] else None
                 if job["finished"]:
-                    job["status"] = "Failed" if "error" in job["result"] else "Completed"
+                    if job["result"].get("cancelled"):
+                        job["status"] = "Cancelled"
+                    else:
+                        job["status"] = "Failed" if "error" in job["result"] else "Completed"
                 else:
                     job["status"] = "Running" if (job["deadline"] or 0) > now else "Queued"
                     if job["status"] == "Queued":

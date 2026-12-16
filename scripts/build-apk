@@ -1,0 +1,27 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${ANDROID_HOME:?Set ANDROID_HOME to an Android SDK with platform 35 and build tools 35.0.0}"
+: "${LINUX_SERVER_KEYSTORE:?Set LINUX_SERVER_KEYSTORE to your signing keystore}"
+: "${LINUX_SERVER_KEY_PASS_FILE:?Set LINUX_SERVER_KEY_PASS_FILE to a file containing the keystore password}"
+sdk="${ANDROID_HOME}"
+tools="$sdk/build-tools/35.0.0"
+platform="$sdk/platforms/android-35/android.jar"
+export JAVA_HOME="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")}"
+javac_bin="${JAVAC:-javac}"
+mkdir -p dist
+work=$(mktemp -d dist/build-apk.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/classes"
+"$tools/aapt2" compile --dir android/res -o "$work/resources.zip"
+"$tools/aapt2" link -I "$platform" --manifest android/AndroidManifest.xml \
+    -o "$work/app.apk" "$work/resources.zip"
+"$javac_bin" -Xlint:-options -source 8 -target 8 -classpath "$platform" -d "$work/classes" android/src/dev/ripidx/linuxserver/*.java
+find "$work/classes" -name '*.class' -print0 | xargs -0 "$tools/d8" --lib "$platform" --min-api 24 --output "$work"
+apk_absolute="$PWD/$work/app.apk"
+(cd "$work" && zip -q "$apk_absolute" classes.dex)
+"$tools/zipalign" -p -f 4 "$work/app.apk" "$work/aligned.apk"
+"$tools/apksigner" sign --ks "$LINUX_SERVER_KEYSTORE" --ks-key-alias "${LINUX_SERVER_KEY_ALIAS:-linux-server}" \
+    --ks-pass "file:$LINUX_SERVER_KEY_PASS_FILE" --out "$work/signed.apk" "$work/aligned.apk"
+"$tools/apksigner" verify --print-certs "$work/signed.apk"
+install -m 0644 "$work/signed.apk" linux_server/web/linux-server.apk

@@ -1,0 +1,9 @@
+<resources>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#1a55ca</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#14263f</item>
+        <item name="android:navigationBarColor">#14263f</item>
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>

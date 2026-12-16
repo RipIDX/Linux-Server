@@ -14,6 +14,7 @@ import time
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler, ProxyHandler, Request
 
 from linux_server import cli
@@ -41,6 +42,16 @@ def wait_for(callback, timeout=25):
 
 
 class ClusterTests(unittest.TestCase):
+    def test_cancel_only_queued_jobs(self):
+        queue = Queue(":memory:")
+        queue.enqueue("benchmark", [("first", None, b""), ("second", None, b"")])
+        active = queue.claim("worker")
+        queued = next(job for job in queue.snapshot()["jobs"] if job["status"] == "Queued")
+        self.assertFalse(queue.cancel_queued(active["id"]))
+        self.assertTrue(queue.cancel_queued(queued["id"]))
+        self.assertIsNone(queue.claim("other"))
+        self.assertEqual(queue.snapshot()["jobs"][0]["status"], "Cancelled")
+
     def test_expired_lease_reassigns_and_rejects_old_result(self):
         queue = Queue(":memory:")
         with patch("linux_server.cluster.time.time", return_value=100):
@@ -140,5 +151,26 @@ class ClusterTests(unittest.TestCase):
             self.assertEqual(hashes, [hashlib.sha256(payload).hexdigest()])
             self.assertEqual({job["node"] for job in jobs if job["kind"] == "diagnostics"},
                              {"coordinator", "manual-worker", "broadcast-worker"})
+            featured = request("/api/catalog?category=featured")["items"]
+            self.assertEqual(len(featured), 8)
+            favorite = request("/api/catalog/saved", featured[0], token)["items"]
+            self.assertEqual(favorite[0]["setup"], featured[0]["setup"])
+            self.assertEqual(request("/api/catalog/saved")["items"], favorite)
+            self.assertEqual(request("/api/catalog/saved", {
+                "remove": True, "full_name": featured[0]["full_name"],
+            }, token)["items"], [])
+            file_request = Request(base + "/api/files", data=payload, headers={
+                "Content-Type": "application/octet-stream", "X-CSRF-Token": token,
+                "X-Filename": quote("файл.txt"),
+            })
+            with client.open(file_request, timeout=5) as response:
+                file_id = json.load(response)["id"]
+            self.assertEqual(request("/api/files")["files"][0]["name"], "файл.txt")
+            with client.open(base + "/api/files/download/" + file_id, timeout=5) as response:
+                self.assertEqual(response.read(), payload)
+                self.assertIn("filename*=UTF-8''", response.headers["Content-Disposition"])
+            self.assertTrue(request("/api/files/delete", {"id": file_id}, token)["deleted"])
+            self.assertEqual(request("/api/files")["files"], [])
+            self.assertIn("Download Android APK", client.open(base + "/mobile", timeout=5).read().decode())
             request("/api/logout", {}, token)
             self.assertTrue(ready())

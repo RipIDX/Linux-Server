@@ -14,10 +14,15 @@ const sections = {
   nodes: ["Nodes", "Cluster nodes", "Check availability and resource usage on each server."],
   jobs: ["Jobs", "Job queue", "Run tasks across your cluster and inspect their results."],
   system: ["System", "System information", "Inspect operating system, storage and uptime across the cluster."],
+  catalog: ["Library", "Server add-on library", "Discover self-hosted projects on GitHub and save the ones you want to use."],
+  cloud: ["Cloud", "File cloud", "Upload and download files stored on your coordinator."],
 };
 let data;
 let csrf;
 let refreshing = false;
+let jobFilter = "All";
+let viewedJob;
+const library = { tab: "discover", items: [], saved: [], generation: 0 };
 
 function metric(name, value, note, symbol, color) {
   return '<article class="metric"><div class="metric-head"><span class="metric-icon ' + color + '">' + icon(symbol) +
@@ -55,7 +60,18 @@ function tableJobs(jobs) {
     '<tr><td><strong>' + escapeHTML(job.label) + '</strong></td><td>' + status(job.status) + '</td><td>' +
     escapeHTML(job.node || "—") + '</td><td>' + clock.format(new Date(job.created * 1000)) + '</td><td>' +
     (job.result ? '<button type="button" class="result-button" data-result="' + escapeHTML(job.id) +
-      '">View</button>' : "—") + '</td></tr>'), "No jobs have been submitted yet.");
+      '">View</button>' : job.status === "Queued" && data.mode === "live"
+        ? '<button type="button" class="result-button" data-cancel="' + escapeHTML(job.id) + '">Cancel</button>'
+        : "—") + '</td></tr>'), jobFilter === "All" ? "No jobs have been submitted yet." : "No matching jobs.");
+}
+
+function jobsView() {
+  const choices = ["All", "Queued", "Running", "Completed", "Failed", "Cancelled"];
+  return '<div class="toolbar"><div><label for="job-filter">Job status</label><select id="job-filter">' +
+    choices.map((choice) => '<option' + (jobFilter === choice ? ' selected' : '') + '>' + choice + '</option>').join("") +
+    '</select></div><button class="button secondary" data-export="jobs">Export jobs</button></div>' +
+    panel("Tasks", "Active tasks and the most recent results",
+      tableJobs(data.jobs.filter((job) => jobFilter === "All" || job.status === jobFilter)));
 }
 
 function panel(title, subtitle, body, href, linkText) {
@@ -100,8 +116,11 @@ function overview() {
 }
 
 function system() {
-  if (!data.nodes.length) return '<p class="empty">No nodes have checked in yet.</p>';
-  return '<div class="system-grid">' + data.nodes.map((node) => {
+  const tools = '<div class="toolbar"><a class="button secondary" href="/mobile">Phone setup</a>' +
+    '<button class="button secondary" data-export="nodes">Export system status</button></div>';
+  if (!data.nodes.length) return tools + '<p class="empty">No nodes have checked in yet.</p>';
+  return tools +
+    '<div class="system-grid">' + data.nodes.map((node) => {
     const metrics = node.metrics;
     const seconds = metrics.uptime;
     const uptime = Math.floor(seconds / 86400) + "d " + Math.floor(seconds / 3600 % 24) + "h " +
@@ -110,9 +129,14 @@ function system() {
       ["Architecture", metrics.architecture], ["Kernel", metrics.kernel], ["Uptime", uptime],
       ["Disk", gib(metrics.disk_used) + " / " + gib(metrics.disk) + " GiB"], ["Task slots", node.slots],
     ];
+    if (metrics.load) fields.push(["Load (1, 5, 15 min)", metrics.load]);
+    if (metrics.swap !== undefined) fields.push(["Swap", gib(metrics.swap_used || 0) + " / " + gib(metrics.swap) + " GiB"]);
     const details = '<dl>' + fields.map(([label, value]) => '<dt>' + label + '</dt><dd>' +
       escapeHTML(value) + '</dd>').join("") + '</dl>';
-    return panel(escapeHTML(node.name), node.online ? "Online" : "Offline · last reported values", details);
+    const actions = node.online && data.mode === "live"
+      ? '<div class="card-actions"><button class="button secondary" data-report="' +
+        escapeHTML(node.id) + '">Run system report</button></div>' : "";
+    return panel(escapeHTML(node.name), node.online ? "Online" : "Offline · last reported values", details + actions);
   }).join("") + '</div>';
 }
 
@@ -130,11 +154,19 @@ function render(automatic = false) {
     else link.removeAttribute("aria-current");
   }
   const view = get("view");
-  if (!automatic || !view.contains(document.activeElement)) {
+  const enteringLibrary = get("catalog-view").hidden && page === "catalog";
+  const enteringCloud = get("cloud-view").hidden && page === "cloud";
+  get("catalog-view").hidden = page !== "catalog";
+  get("cloud-view").hidden = page !== "cloud";
+  get("new-job").hidden = page === "catalog" || page === "cloud";
+  view.hidden = page === "catalog" || page === "cloud";
+  if (enteringLibrary) loadLibrary();
+  if (enteringCloud) loadCloud();
+  if (!view.hidden && (!automatic || !view.contains(document.activeElement))) {
     if (page === "overview") view.innerHTML = overview();
     if (page === "nodes") view.innerHTML = panel("Registered nodes", "Nodes that have checked in",
       tableNodes(data.nodes, true));
-    if (page === "jobs") view.innerHTML = panel("Tasks", "Active tasks and the most recent results", tableJobs(data.jobs));
+    if (page === "jobs") view.innerHTML = jobsView();
     if (page === "system") view.innerHTML = system();
   }
   get("mode").textContent = data.mode === "demo" ? "Demo data" : "Connected";
@@ -177,6 +209,11 @@ async function refresh(automatic = false) {
     if (error.status === 401) {
       data = null;
       csrf = null;
+      library.generation++;
+      library.items = [];
+      library.saved = [];
+      get("catalog-view").hidden = true;
+      get("cloud-view").hidden = true;
       get("dashboard").hidden = true;
       get("mode").hidden = true;
       get("logout").hidden = true;
@@ -215,7 +252,12 @@ get("logout").addEventListener("click", async () => {
     notify(error.message);
   }
 });
-get("refresh-button").addEventListener("click", () => { notify(""); refresh(); });
+get("refresh-button").addEventListener("click", () => {
+  notify("");
+  if (!get("catalog-view").hidden) loadLibrary();
+  else if (!get("cloud-view").hidden) loadCloud();
+  else refresh();
+});
 get("new-job").addEventListener("click", () => {
   get("job-error").textContent = data.mode === "demo" ? "Jobs can be queued on an installed coordinator." : "";
   get("submit-job").disabled = data.mode === "demo";
@@ -260,14 +302,249 @@ get("job-form").addEventListener("submit", async (event) => {
     submit.disabled = data?.mode === "demo";
   }
 });
-get("view").addEventListener("click", ({ target }) => {
-  if (!target.dataset.result) return;
-  const job = data.jobs.find((item) => item.id === target.dataset.result);
-  if (!job) return;
-  get("result-title").textContent = job.label;
-  get("result-value").textContent = job.result.sha256 || JSON.stringify(job.result, null, 2);
-  get("result-dialog").showModal();
+function saveJSON(name, value) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name + ".json";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+get("download-result").addEventListener("click", () => saveJSON("linux-server-" + viewedJob.id, viewedJob));
+get("view").addEventListener("change", ({ target }) => {
+  if (target.id === "job-filter") {
+    jobFilter = target.value;
+    render();
+    get("job-filter").focus();
+  }
 });
+get("view").addEventListener("click", async ({ target }) => {
+  const button = target.closest("button");
+  if (!button) return;
+  const { result, cancel, report } = button.dataset;
+  if (result) {
+    viewedJob = data.jobs.find((job) => job.id === result);
+    if (!viewedJob) return;
+    get("result-title").textContent = viewedJob.label;
+    get("result-value").textContent = viewedJob.result.sha256 || JSON.stringify(viewedJob.result, null, 2);
+    get("result-dialog").showModal();
+  } else if (button.dataset.export) {
+    const list = button.dataset.export === "jobs" ? "jobs" : "nodes";
+    saveJSON("linux-server-" + list, data[list]);
+  } else if (cancel || report) {
+    button.disabled = true;
+    try {
+      if (cancel) {
+        await request("/api/jobs/cancel", { id: cancel });
+        notify("Queued job cancelled.");
+        button.blur();
+      } else {
+        await request("/api/jobs", { kind: "diagnostics", node_id: report });
+        notify("System report queued.");
+        jobFilter = "All";
+        location.hash = "jobs";
+      }
+      await refresh();
+    } catch (error) {
+      notify(error.message);
+      button.disabled = false;
+    }
+  }
+});
+
+function repoKey(repo) {
+  return repo.full_name.toLowerCase();
+}
+
+function renderLibrary() {
+  const items = library.tab === "saved" ? library.saved : library.items;
+  const saved = new Set(library.saved.map(repoKey));
+  get("catalog-results").innerHTML = items.map((item) => {
+    const name = escapeHTML(item.full_name);
+    const repoUrl = "https://github.com/" + item.full_name.split("/").map(encodeURIComponent).join("/");
+    const bookmarked = saved.has(repoKey(item));
+    const toggle = (bookmarked ? "Remove " : "Save ") + name;
+    const facts = [item.stars ? item.stars.toLocaleString() + " stars" : "", item.language,
+      item.license, item.updated].filter(Boolean);
+    const safeSetup = /^https:\/\//.test(item.setup || "");
+    return '<article class="panel repo-card"><div class="repo-heading"><div>' +
+      '<h2 class="repo-title"><a href="' + repoUrl + '" target="_blank" rel="noopener noreferrer">' +
+      escapeHTML(item.title || item.full_name) + '</a></h2>' +
+      (item.title ? '<p>' + name + '</p>' : "") + '</div>' +
+      '<button class="icon-button repo-save" type="button" data-repository="' + name + '" aria-pressed="' +
+      bookmarked + '" aria-label="' + toggle + '" title="' + toggle + '">' + icon("save-icon") +
+      '</button></div><p>' + escapeHTML(item.description || "No description provided on GitHub.") + '</p>' +
+      '<div class="repo-footer"><div class="repo-meta">' + facts.map((fact) => '<span>' + escapeHTML(fact) +
+        '</span>').join("") + '</div>' + (safeSetup ? '<a class="quiet-link" href="' + escapeHTML(item.setup) +
+        '" target="_blank" rel="noopener noreferrer">Install guide' + icon("arrow") + '</a>' : "") +
+      '</div></article>';
+  }).join("");
+}
+
+function localLibrary() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("linux-server-demo-library") || "[]");
+    return Array.isArray(saved) ? saved.filter((item) => item && typeof item.full_name === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+async function loadLibrary() {
+  const generation = ++library.generation;
+  const status = get("catalog-status");
+  const results = get("catalog-results");
+  const discover = library.tab === "discover";
+  for (const tab of ["discover", "featured", "saved"]) {
+    get("catalog-" + tab).setAttribute("aria-pressed", String(library.tab === tab));
+  }
+  get("catalog-form").hidden = !discover;
+  status.textContent = discover ? "Searching GitHub…" : "Loading library…";
+  results.setAttribute("aria-busy", "true");
+  results.replaceChildren();
+  try {
+    const saved = data.mode === "demo"
+      ? Promise.resolve({ items: localLibrary() }) : request("/api/catalog/saved");
+    const params = new URLSearchParams({
+      category: discover ? get("catalog-category").value : "featured",
+      q: discover ? get("catalog-query").value.trim() : "",
+      sort: discover ? get("catalog-sort").value : "relevance",
+    });
+    const [bookmarks, response] = await Promise.all([saved,
+      library.tab === "saved" ? Promise.resolve(null) : request("/api/catalog?" + params)]);
+    if (generation !== library.generation) return;
+    library.saved = bookmarks.items;
+    library.items = response?.items || [];
+    renderLibrary();
+    if (library.tab === "saved") {
+      const location = data.mode === "demo" ? "in this browser" : "on this server";
+      status.textContent = library.saved.length
+        ? library.saved.length + " saved projects " + location
+        : "Save repositories to find them here later.";
+    } else if (library.tab === "featured") {
+      status.textContent = "8 projects from the videos · official installation guides";
+    } else if (response.source === "unavailable") {
+      status.textContent = response.message;
+    } else if (response.count === 0) {
+      status.textContent = "No matching repositories. Try another term or category.";
+    } else {
+      const note = response.source === "cached" ? " · showing the last available GitHub results" : " on GitHub";
+      status.textContent = "Showing " + response.items.length + " of " + response.count.toLocaleString() + note;
+    }
+  } catch (error) {
+    if (generation === library.generation) status.textContent = error.message;
+  } finally {
+    if (generation === library.generation) results.setAttribute("aria-busy", "false");
+  }
+}
+
+for (const tab of ["discover", "featured", "saved"]) {
+  get("catalog-" + tab).addEventListener("click", () => { library.tab = tab; loadLibrary(); });
+}
+get("catalog-form").addEventListener("submit", (event) => { event.preventDefault(); loadLibrary(); });
+get("catalog-category").addEventListener("change", loadLibrary);
+get("catalog-sort").addEventListener("change", loadLibrary);
+get("catalog-results").addEventListener("click", async ({ target }) => {
+  const button = target.closest("button[data-repository]");
+  if (!button) return;
+  const name = button.dataset.repository;
+  const selected = [...library.items, ...library.saved].find((item) => item.full_name === name);
+  if (!selected) return;
+  const remove = library.saved.some((item) => repoKey(item) === repoKey(selected));
+  button.disabled = true;
+  try {
+    if (data.mode === "demo") {
+      library.saved = remove ? library.saved.filter((item) => repoKey(item) !== repoKey(selected))
+        : [selected, ...library.saved];
+      localStorage.setItem("linux-server-demo-library", JSON.stringify(library.saved));
+    } else {
+      const response = await request("/api/catalog/saved", remove ? { full_name: name, remove: true } : selected);
+      library.saved = response.items;
+    }
+    if (library.tab === "saved") await loadLibrary();
+    else renderLibrary();
+  } catch (error) {
+    notify(error.message);
+    button.disabled = false;
+  }
+});
+
+const size = (bytes) => bytes < 1024 ? bytes + " B" :
+  bytes < 1024 ** 2 ? (bytes / 1024).toFixed(1) + " KiB" : (bytes / 1024 ** 2).toFixed(1) + " MiB";
+let cloudFiles = [];
+let cloudLimit = 0;
+let cloudBusy = false;
+
+async function loadCloud() {
+  try {
+    const storage = await request("/api/files");
+    cloudFiles = storage.files;
+    cloudLimit = storage.file_limit;
+    const demo = data.mode === "demo";
+    get("cloud-upload").disabled = demo || cloudBusy;
+    get("cloud-quota").textContent = demo ? "File transfers are available on an installed server." :
+      size(storage.used) + " used of " + size(storage.limit) + " · up to " + size(cloudLimit) + " per file";
+    get("cloud-results").innerHTML = wrapTable(["File", "Size", "Uploaded", "Actions"],
+      cloudFiles.map((file) => '<tr><td><strong>' + escapeHTML(file.name) + '</strong></td><td>' +
+        size(file.size) + '</td><td>' + escapeHTML(new Date(file.modified * 1000).toLocaleString()) +
+        '</td><td><div class="inline-actions"><a class="quiet-link" href="/api/files/download/' +
+        encodeURIComponent(file.id) + '" download="' + escapeHTML(file.name) +
+        '">Download</a><button class="result-button" data-remove-file="' +
+        escapeHTML(file.id) + '">Delete</button></div></td></tr>'), "No files have been uploaded.");
+  } catch (error) {
+    get("cloud-status").textContent = error.message;
+  }
+}
+
+get("cloud-upload").addEventListener("click", () => get("cloud-input").click());
+get("cloud-input").addEventListener("change", async ({ target }) => {
+  const files = Array.from(target.files);
+  target.value = "";
+  if (!files.length || cloudBusy) return;
+  const status = get("cloud-status");
+  cloudBusy = true;
+  get("cloud-upload").disabled = true;
+  let uploaded = 0;
+  try {
+    for (const file of files) {
+      if (file.size > cloudLimit) throw new Error(file.name + " exceeds the per-file limit.");
+      status.textContent = "Uploading " + file.name + "…";
+      const response = await fetch("/api/files", {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-CSRF-Token": csrf,
+          "X-Filename": encodeURIComponent(file.name) },
+        body: file,
+      });
+      if (!response.ok) throw new Error((await response.json()).error);
+      uploaded++;
+    }
+    status.textContent = files.length === 1 ? "File uploaded." : files.length + " files uploaded.";
+  } catch (error) {
+    status.textContent = (uploaded ? uploaded + " uploaded. " : "") + error.message;
+  } finally {
+    cloudBusy = false;
+    await loadCloud();
+  }
+});
+get("cloud-results").addEventListener("click", async ({ target }) => {
+  const id = target.closest("button")?.dataset.removeFile;
+  const file = cloudFiles.find((item) => item.id === id);
+  if (!file || !window.confirm("Delete " + file.name + "?")) return;
+  try {
+    await request("/api/files/delete", { id });
+    get("cloud-status").textContent = "File deleted.";
+    await loadCloud();
+  } catch (error) {
+    get("cloud-status").textContent = error.message;
+  }
+});
+
 window.addEventListener("hashchange", () => { render(); window.scrollTo(0, 0); });
 setInterval(() => { if (data && !document.hidden) refresh(true); }, 5000);
+setInterval(() => {
+  if (data && !document.hidden && !get("catalog-view").hidden && library.tab === "discover") loadLibrary();
+}, 300000);
 refresh();

@@ -1,0 +1,9 @@
+[Unit]
+Description=Show the Linux Server phone setup QR code once per hour
+
+[Timer]
+OnCalendar=hourly
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

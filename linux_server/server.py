@@ -6,7 +6,7 @@ import hashlib
 import hmac
 from http import HTTPStatus
 from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
@@ -16,9 +16,13 @@ import ssl
 import threading
 import time
 from urllib.error import URLError
+from urllib.parse import parse_qs, quote, unquote
 from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request
 
+from .catalog import Catalog, FULL_NAME, featured_repositories, repository
 from .cluster import Queue, DISCOVERY_PORT, execute, find_announcement, sample, sign_announcement
+from .mobile import APK, bootstrap_port, mobile_handler, pairing_html
+from .storage import Storage
 
 WEB = Path(__file__).with_name("web")
 MAX_BODY = 3 * 1024 * 1024
@@ -45,7 +49,11 @@ class Node:
         self.login_lock = threading.Lock()
         self.failures = {}
         self.endpoint = config.get("coordinator")
+        self.root = root
+        self.runtime = config.get("runtime")
         self.queue = Queue((state or root) / "queue.sqlite3") if self.role == "coordinator" else None
+        self.catalog = Catalog() if self.role != "worker" else None
+        self.storage = Storage((state or root) / "files.sqlite3") if self.role == "coordinator" else None
         if self.role == "worker":
             context = ssl.create_default_context(cafile=str(root / "ca.pem"))
             self.client = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=context))
@@ -78,8 +86,16 @@ class Node:
                     return
                 sock.settimeout(2)
                 for address, port in find_announcement(self.config["key"], sock, self.stop):
-                    if not self.config.get("coordinator"):
-                        self.endpoint = f"https://{address}:{port}"
+                    endpoint = f"https://{address}:{port}"
+                    if not self.config.get("coordinator") and endpoint != self.endpoint:
+                        self.endpoint = endpoint
+                        if self.runtime:
+                            try:
+                                temp = self.runtime / "coordinator.tmp"
+                                temp.write_text(endpoint)
+                                temp.replace(self.runtime / "coordinator")
+                            except OSError as error:
+                                print(f"Cannot record coordinator address: {error}", flush=True)
 
     def run_jobs(self):
         node_id = self.config["id"]
@@ -162,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def reply(self, status, body=b"", kind="text/plain", headers=()):
         self.send_response(status)
-        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Content-Type", kind + ("; charset=utf-8" if kind != "application/vnd.android.package-archive" else ""))
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -247,14 +263,50 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in STATIC:
             name, kind = STATIC[self.path]
             return self.reply(200, (WEB / name).read_bytes(), kind)
-        if self.path != "/api/status":
+        path, _, query = self.path.partition("?")
+        demo = self.node.role == "demo"
+        if path == "/mobile":
+            config = self.node.config
+            panel_url = None if demo else f"https://{config['advertise']}:{config['port']}/"
+            cert = None if demo else (self.node.root / "ca.pem").read_text()
+            return self.reply(200, pairing_html(panel_url, cert), "text/html")
+        if path == "/linux-server.apk":
+            if not APK.is_file():
+                return self.error(404)
+            return self.reply(200, APK.read_bytes(), "application/vnd.android.package-archive",
+                              (("Content-Disposition", 'attachment; filename="linux-server.apk"'),))
+        download = path.removeprefix("/api/files/download/") if path.startswith("/api/files/download/") else None
+        if path not in ("/api/status", "/api/catalog", "/api/catalog/saved", "/api/files") and download is None:
             return self.error(404)
-        if self.node.role == "demo":
+        csrf = None if demo else self.session()
+        if not demo and not csrf:
+            return self.error(401)
+        if path == "/api/catalog":
+            try:
+                args = parse_qs(query, max_num_fields=3)
+                category = args.get("category", ["all"])[0]
+                text = args.get("q", [""])[0]
+                sort = args.get("sort", ["relevance"])[0]
+                if category == "featured":
+                    items = featured_repositories()
+                    return self.respond({"items": items, "source": "featured", "count": len(items)})
+                return self.respond(self.node.catalog.search(category, text, sort))
+            except ValueError as error:
+                return self.error(400, str(error))
+        if path == "/api/catalog/saved":
+            return self.respond({"items": [] if demo else self.node.queue.saved_repositories()})
+        if path == "/api/files":
+            if demo:
+                from .demo import cloud_files
+                return self.respond(cloud_files())
+            return self.respond(self.node.storage.list_files())
+        if download is not None:
+            if demo or not ID.fullmatch(download):
+                return self.error(404)
+            return self.download_file(download)
+        if demo:
             from .demo import snapshot
             return self.respond(snapshot())
-        csrf = self.session()
-        if not csrf:
-            return self.error(401)
         self.respond(dict(self.node.queue.snapshot(), mode="live", csrf=csrf))
 
     def do_POST(self):
@@ -278,6 +330,24 @@ class Handler(BaseHTTPRequestHandler):
                     "server_session=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"),))
             if self.path == "/api/jobs":
                 return self.submit(self.read_json())
+            if self.path == "/api/jobs/cancel":
+                job_id = self.read_json().get("id")
+                if not isinstance(job_id, str) or not ID.fullmatch(job_id):
+                    raise ValueError
+                if not self.node.queue.cancel_queued(job_id):
+                    return self.error(409, "The job is no longer queued.")
+                return self.respond({"cancelled": True})
+            if self.path == "/api/catalog/saved":
+                return self.save_catalog_entry(self.read_json())
+            if self.path == "/api/files":
+                return self.upload_file()
+            if self.path == "/api/files/delete":
+                file_id = self.read_json().get("id")
+                if not isinstance(file_id, str) or not ID.fullmatch(file_id):
+                    raise ValueError
+                if not self.node.storage.delete(file_id):
+                    return self.error(404)
+                return self.respond({"deleted": True})
             self.error(404)
         except (ValueError, KeyError, TypeError, binascii.Error):
             self.error(400, "The request contains invalid data.")
@@ -292,7 +362,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.node.queue.enqueue(kind, [(f"CPU benchmark #{index + 1}", None, b"")
                                                 for index in range(count)])
             elif kind == "diagnostics":
-                self.node.queue.diagnostics()
+                node_id = data.get("node_id")
+                if node_id is not None and (not isinstance(node_id, str) or not ID.fullmatch(node_id)):
+                    raise ValueError("Choose a registered node.")
+                self.node.queue.diagnostics(node_id)
             elif kind == "sha256":
                 files = data.get("files")
                 if not isinstance(files, list) or not 1 <= len(files) <= 16:
@@ -312,6 +385,50 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(400, str(error))
         self.respond({"queued": True}, 202)
 
+    def save_catalog_entry(self, data):
+        try:
+            if data.get("remove") is True:
+                name = data.get("full_name")
+                if not isinstance(name, str) or not FULL_NAME.fullmatch(name):
+                    raise ValueError("Invalid GitHub repository name.")
+                self.node.queue.remove_repository(name)
+            else:
+                entry = repository(data)
+                featured = next((item for item in featured_repositories()
+                                 if item["full_name"].lower() == entry["full_name"].lower()), None)
+                self.node.queue.save_repository(featured or entry)
+        except ValueError as error:
+            return self.error(400, str(error))
+        self.respond({"items": self.node.queue.saved_repositories()})
+
+    def upload_file(self):
+        if self.headers.get_content_type() != "application/octet-stream":
+            return self.error(415)
+        try:
+            size = int(self.headers.get("Content-Length", "-1"))
+            name = unquote(self.headers.get("X-Filename", ""), errors="strict")
+            file_id = self.node.storage.upload(name, size, self.rfile)
+        except (ValueError, UnicodeError) as error:
+            return self.error(400, str(error))
+        except TimeoutError:
+            return self.error(408, "The file upload timed out.")
+        return self.respond({"id": file_id}, 201)
+
+    def download_file(self, file_id):
+        with self.node.storage.read(file_id) as (entry, blob):
+            if entry is None:
+                return self.error(404)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(entry["name"], safe=""))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(entry["size"]))
+            self.end_headers()
+            if blob:
+                while chunk := blob.read(128 * 1024):
+                    self.wfile.write(chunk)
+
     def worker(self, action, data):
         node_id = data["id"]
         if not isinstance(node_id, str) or not ID.fullmatch(node_id):
@@ -328,8 +445,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             if any(not isinstance(metrics[key], str) or len(metrics[key]) > 128 for key in strings):
                 raise ValueError
+            collected = {key: metrics[key] for key in (*numbers, *strings)}
+            for metric in ("swap", "swap_used"):
+                value = metrics.get(metric)
+                if type(value) is int and 0 <= value < 2**53:
+                    collected[metric] = value
+            load = metrics.get("load")
+            if isinstance(load, str) and len(load) <= 48:
+                collected["load"] = load
             self.node.queue.heartbeat({"id": node_id, "name": name, "slots": slots, "role": "worker",
-                                       "metrics": {key: metrics[key] for key in (*numbers, *strings)}},
+                                       "metrics": collected},
                                       self.client_address[0])
             return self.respond({})
         if action == "claim":
@@ -355,6 +480,14 @@ def serve(config, root, state=None):
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(root / "server.pem", root / "server.key")
     with Server((config.get("bind", "0.0.0.0"), config["port"]), node, context) as server:
+        bootstrap = None
+        if node.role == "coordinator" and config.get("runtime"):
+            try:
+                bootstrap = HTTPServer((config.get("bind", "0.0.0.0"), bootstrap_port(config["port"])),
+                                                mobile_handler(config["advertise"], config["port"], root / "ca.pem"))
+                threading.Thread(target=bootstrap.serve_forever, daemon=True).start()
+            except OSError as error:
+                print(f"Mobile onboarding unavailable: {error}", flush=True)
         if node.role != "demo":
             for work in (node.discover, node.run_jobs):
                 threading.Thread(target=work, daemon=True).start()
@@ -363,3 +496,6 @@ def serve(config, root, state=None):
             server.serve_forever()
         finally:
             node.stop.set()
+            if bootstrap:
+                bootstrap.shutdown()
+                bootstrap.server_close()

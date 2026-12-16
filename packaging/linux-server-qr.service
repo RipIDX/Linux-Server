@@ -1,0 +1,10 @@
+[Unit]
+Description=Show the Linux Server phone setup QR code on the active text console
+ConditionPathExists=/etc/linux-server/settings.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/linux-server qr --console
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
